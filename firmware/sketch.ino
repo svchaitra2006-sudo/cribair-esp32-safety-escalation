@@ -1,5 +1,5 @@
+// CribAir v1.1 - sketch.ino (Full Wokwi Firmware)
 /*
- * CribAir - Full Wokwi Prototype (v1.0)
  * Closed-Room Infant Air Safety & Autonomous SMS-to-Call Escalation
  * Platform: ESP32 DevKitC V4 (Wokwi Simulation)
  *
@@ -78,6 +78,8 @@ bool  hasTempBaseline  = false;
 bool  rapidTempRise    = false;
 
 int   gasBaseline        = 0;
+int   fumeThreshold      = 150;
+int   gasThreshold       = 300;
 int   dhtFailCount       = 0;
 int   dangerConfirmCount = 0;
 int   safeConfirmCount   = 0;
@@ -170,6 +172,7 @@ void renderOled() {
   if (!oledOk) return;
 
   display.clearDisplay();
+  display.setTextWrap(false);
   display.setTextColor(SSD1306_WHITE);
   display.setTextSize(1);
 
@@ -297,7 +300,6 @@ void updateSensors(unsigned long now) {
     tempWindowStartC = g_tempC;
     lastRiseCheckMs  = now;
   } else {
-    // Also catch a sudden spike immediately within the active window
     if ((g_tempC - tempWindowStartC) >= TEMP_RISE_LIMIT_C) {
       rapidTempRise = true;
     }
@@ -358,12 +360,12 @@ void updateSensors(unsigned long now) {
     appendCause(g_cause, sizeof(g_cause), "VENT");
   }
 
-  // 4. Smoke / LPG / Gas (relative to boot baseline)
-  if (g_gasDelta >= 700 || g_gasRaw >= 3600) {
+  // 4. Smoke / LPG / Gas (adaptive to boot baseline & ADC headroom)
+  if (g_gasDelta >= gasThreshold) {
     score += 50;
     critical = true;
     appendCause(g_cause, sizeof(g_cause), "GAS");
-  } else if (g_gasDelta >= 350) {
+  } else if (g_gasDelta >= fumeThreshold) {
     score += 25;
     appendCause(g_cause, sizeof(g_cause), "FUME");
   }
@@ -401,8 +403,6 @@ void updateSensors(unsigned long now) {
       currentState = ST_WARNING;
       tone(PIN_BUZZER, 1100, 120);
       Serial.printf("[WARN] Risk %d/100 (%s). Monitor airflow.\n", g_riskScore, g_cause);
-    } else if (currentState == ST_SMS_SENT || currentState == ST_VOICE_CALL) {
-      // Wait for safe confirmation or ACK before clearing active call
     }
   } else {
     // Environment looks SAFE
@@ -421,11 +421,11 @@ void updateSensors(unsigned long now) {
     }
   }
 
-  // Telemetry line
+  // Compact single-line telemetry output
   Serial.printf(
-    "[%s] T:%.1fC RH:%.0f%% HI:%.1fC CO2:%4dppm MQ2:%4d(+%d) Nbr:%.1fC Risk:%3d/100 Cause:%s Safe:%s\n",
+    "[%s] T:%.1f RH:%.0f%% HI:%.1f CO2:%d G:%d(+%d) R:%d %s -> %s\n",
     stateBadge(), g_tempC, g_humPct, g_heatIndexC, g_co2Ppm,
-    g_gasRaw, g_gasDelta, g_neighborC, g_riskScore, g_cause, g_safeZone
+    g_gasRaw, g_gasDelta, g_riskScore, g_cause, g_safeZone
   );
 
   renderOled();
@@ -520,13 +520,16 @@ void setup() {
   // Initialize DHT22
   dht.setup(PIN_DHT, DHTesp::DHT22);
 
-  // Calibrate MQ-2 baseline (average 8 quick samples)
+  // Calibrate MQ-2 baseline (average 8 quick samples) and scale thresholds to ADC headroom
   long sum = 0;
   for (int i = 0; i < 8; i++) {
     sum += analogRead(PIN_GAS_AOUT);
     delay(25);
   }
-  gasBaseline = (int)(sum / 8);
+  gasBaseline   = (int)(sum / 8);
+  int headroom  = max(100, 4095 - gasBaseline);
+  fumeThreshold = constrain(headroom / 4, 100, 350);
+  gasThreshold  = constrain(headroom / 2, 200, 700);
 
   // Boot LED + buzzer test
   setLeds(true, true, true);
@@ -535,9 +538,9 @@ void setup() {
   setLeds(true, false, false);
 
   Serial.println("===================================================");
-  Serial.println("CribAir v1.0 - Infant Air Safety & Escalation Ready");
-  Serial.printf ("MQ-2 baseline raw: %d | ACK timeout: %lus\n",
-                 gasBaseline, ACK_TIMEOUT_MS / 1000UL);
+  Serial.println("CribAir v1.1 - Infant Air Safety & Escalation Ready");
+  Serial.printf("MQ-2 baseline: %d | FUME: +%d | GAS: +%d | ACK timeout: %lus\n",
+                gasBaseline, fumeThreshold, gasThreshold, ACK_TIMEOUT_MS / 1000UL);
   Serial.println("Tip: Set CO2 knob LEFT (~400ppm) & Neighbor ~22C");
   Serial.println("===================================================");
 
